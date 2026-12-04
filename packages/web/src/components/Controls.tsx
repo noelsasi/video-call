@@ -6,9 +6,10 @@ interface Props {
   onToggleMic(): void;
   onToggleCam(): void;
   onHangUp(): void;
+  hangUpLabel: string;
 }
 
-export function Controls({ micOn, camOn, onToggleMic, onToggleCam, onHangUp }: Props) {
+export function Controls({ micOn, camOn, onToggleMic, onToggleCam, onHangUp, hangUpLabel }: Props) {
   return (
     <nav className="controls" aria-label="Call controls">
       <button
@@ -29,9 +30,9 @@ export function Controls({ micOn, camOn, onToggleMic, onToggleCam, onHangUp }: P
         <CamIcon off={!camOn} />
         <span>{camOn ? "Camera off" : "Camera on"}</span>
       </button>
-      <button className="ctrl ctrl-danger" onClick={onHangUp} aria-label="Hang up">
+      <button className="ctrl ctrl-danger" onClick={onHangUp} aria-label={hangUpLabel}>
         <HangUpIcon />
-        <span>Hang up</span>
+        <span>{hangUpLabel}</span>
       </button>
     </nav>
   );

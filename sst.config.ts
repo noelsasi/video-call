@@ -30,13 +30,17 @@ export default $config({
 
     // Access logs without caller IPs or user agents (privacy: log route + status only).
     type AccessLog = aws.types.input.apigatewayv2.StageAccessLogSettings;
-    const privacyAccessLog = (settings: $util.Input<AccessLog> | undefined) =>
+    // `$context.eventType` exists only on WebSocket APIs; HTTP APIs reject it.
+    const privacyAccessLog = (
+      settings: $util.Input<AccessLog> | undefined,
+      kind: "websocket" | "http",
+    ) =>
       $output(settings!).apply((s) => ({
         ...s,
         format: JSON.stringify({
           requestTime: "$context.requestTime",
           requestId: "$context.requestId",
-          eventType: "$context.eventType",
+          ...(kind === "websocket" ? { eventType: "$context.eventType" } : {}),
           routeKey: "$context.routeKey",
           status: "$context.status",
           integrationStatus: "$context.integrationStatus",
@@ -47,6 +51,8 @@ export default $config({
     // ---- Secrets (set with `sst secret set <Name> <value> [--stage prod]`) ----
     const turnKeyId = new sst.Secret("CloudflareTurnKeyId");
     const turnApiToken = new sst.Secret("CloudflareTurnApiToken");
+    // Only someone holding this key can create rooms (POST /rooms).
+    const adminKey = new sst.Secret("AdminKey");
 
     // ---- DynamoDB: room membership + connection lookup, 24h TTL ----
     const table = new sst.aws.Dynamo("Connections", {
@@ -64,7 +70,7 @@ export default $config({
           args.routeSelectionExpression = "$request.body.action";
         },
         stage: (args) => {
-          args.accessLogSettings = privacyAccessLog(args.accessLogSettings);
+          args.accessLogSettings = privacyAccessLog(args.accessLogSettings, "websocket");
           // Conservative limits: a call needs a handful of messages per second at most.
           args.defaultRouteSettings = { throttlingBurstLimit: 100, throttlingRateLimit: 50 };
         },
@@ -82,6 +88,7 @@ export default $config({
     ws.route("$default", signaling("default"));
     ws.route("join", signaling("join"));
     ws.route("signal", signaling("signal"));
+    ws.route("end", signaling("end"));
     ws.route("ping", signaling("ping"));
 
     // ---- HTTP API: GET /ice ----
@@ -91,8 +98,13 @@ export default $config({
       cors: false,
       accessLog: { retention: "1 week" },
       transform: {
+        api: (args) => {
+          // SST turns `cors: false` into an empty corsConfiguration ({}), which still
+          // enables API Gateway's CORS handling and strips the Lambda's CORS headers.
+          delete args.corsConfiguration;
+        },
         stage: (args) => {
-          args.accessLogSettings = privacyAccessLog(args.accessLogSettings);
+          args.accessLogSettings = privacyAccessLog(args.accessLogSettings, "http");
           args.defaultRouteSettings = { throttlingBurstLimit: 20, throttlingRateLimit: 10 };
         },
       },
@@ -126,6 +138,25 @@ export default $config({
     http.route("GET /ice", {
       handler: "packages/functions/src/ice/handler.handler",
       link: [turnKeyId, turnApiToken],
+      environment: { ALLOWED_ORIGINS: allowedOrigins },
+    });
+
+    // Room management. Creating a room needs the admin key; checking status is public.
+    http.route("POST /rooms", {
+      handler: "packages/functions/src/rooms/create.handler",
+      link: [table, adminKey],
+      environment: { ALLOWED_ORIGINS: allowedOrigins },
+    });
+    http.route("GET /rooms/{roomId}", {
+      handler: "packages/functions/src/rooms/status.handler",
+      link: [table],
+      environment: { ALLOWED_ORIGINS: allowedOrigins },
+    });
+
+    // CORS preflight for the browser. POST /rooms sends a custom header, which
+    // triggers an OPTIONS preflight; this answers it for every HTTP route.
+    http.route("OPTIONS /{proxy+}", {
+      handler: "packages/functions/src/http/preflight.handler",
       environment: { ALLOWED_ORIGINS: allowedOrigins },
     });
 

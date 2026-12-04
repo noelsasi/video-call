@@ -6,6 +6,7 @@ import { Controls } from "../components/Controls";
 import { PermissionHelp } from "../components/PermissionHelp";
 import { ShareLink } from "../components/ShareLink";
 import { VideoView } from "../components/VideoView";
+import { GuestLocationBanner, HostLocationPanel } from "../components/LocationPanel";
 
 export function Call() {
   const { roomId = "" } = useParams();
@@ -16,7 +17,7 @@ export function Call() {
           <h2>This link isn't valid</h2>
           <p className="muted">Check that you copied the whole link.</p>
           <Link className="btn btn-primary" to="/">
-            Start a new call
+            Back to start
           </Link>
         </div>
       </main>
@@ -29,6 +30,7 @@ export function Call() {
 function CallRoom({ roomId }: { roomId: string }) {
   const call = useCall(roomId);
   const { status } = call.state;
+  const isHost = call.role === "host";
   const shareUrl = `${window.location.origin}/call/${roomId}`;
   const inCall =
     status === "waiting-for-peer" ||
@@ -69,11 +71,24 @@ function CallRoom({ roomId }: { roomId: string }) {
             </p>
           )}
 
-          {status === "waiting-for-peer" && (
+          {/* Host shares the link while waiting; a guest just waits. */}
+          {status === "waiting-for-peer" && isHost && (
             <div className="overlay">
               <ShareLink url={shareUrl} />
             </div>
           )}
+
+          {/* Location: host sees what the guest shared; guest gets a visible opt-in. */}
+          {status === "connected" &&
+            (isHost ? (
+              <div className="loc-wrap">
+                <HostLocationPanel location={call.guestLocation} />
+              </div>
+            ) : (
+              <div className="loc-wrap">
+                <GuestLocationBanner share={call.locationShare} onShare={call.shareLocation} />
+              </div>
+            ))}
 
           <div className="local-wrap">
             <VideoView
@@ -92,6 +107,7 @@ function CallRoom({ roomId }: { roomId: string }) {
             onToggleMic={call.toggleMic}
             onToggleCam={call.toggleCam}
             onHangUp={call.hangUp}
+            hangUpLabel={isHost ? "End call" : "Leave"}
           />
         </>
       ) : (
@@ -99,7 +115,7 @@ function CallRoom({ roomId }: { roomId: string }) {
           {(status === "idle" || status === "requesting-media") && (
             <div className="card">
               <h1>Ready to join?</h1>
-              <ShareLink url={shareUrl} />
+              {isHost && <ShareLink url={shareUrl} />}
               <button
                 className="btn btn-primary btn-large"
                 onClick={call.join}
@@ -109,6 +125,7 @@ function CallRoom({ roomId }: { roomId: string }) {
               </button>
               <p className="muted small">
                 Your browser will ask to use your camera and microphone.
+                {!isHost && " The host may ask you to share your location."}
               </p>
             </div>
           )}
@@ -119,9 +136,23 @@ function CallRoom({ roomId }: { roomId: string }) {
 
           {status === "ended" && (
             <div className="card">
-              <h2>Call ended · {formatDuration(call.state.endedAfterSeconds ?? 0)}</h2>
+              <h2>
+                {isHost ? "Call ended" : "You left"} ·{" "}
+                {formatDuration(call.state.endedAfterSeconds ?? 0)}
+              </h2>
+              <p className="muted">{isHost ? "The link has expired." : "Thanks for joining."}</p>
               <Link className="btn btn-primary" to="/">
-                Start a new call
+                Back to start
+              </Link>
+            </div>
+          )}
+
+          {status === "link-ended" && (
+            <div className="card">
+              <h2>This call has ended.</h2>
+              <p className="muted">The host ended the call, so this link no longer works.</p>
+              <Link className="btn btn-primary" to="/">
+                Back to start
               </Link>
             </div>
           )}
@@ -130,7 +161,17 @@ function CallRoom({ roomId }: { roomId: string }) {
             <div className="card">
               <h2>This call already has two people.</h2>
               <Link className="btn btn-primary" to="/">
-                Start a new call
+                Back to start
+              </Link>
+            </div>
+          )}
+
+          {status === "not-found" && (
+            <div className="card">
+              <h2>This call link isn't valid.</h2>
+              <p className="muted">Ask the host for a new link.</p>
+              <Link className="btn btn-primary" to="/">
+                Back to start
               </Link>
             </div>
           )}

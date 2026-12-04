@@ -10,12 +10,17 @@ export function useSignaling(handlers: SignalingHandlers) {
   });
   const clientRef = useRef<SignalingClient | null>(null);
 
-  const connect = useCallback((url: string, roomId: string) => {
+  const connect = useCallback((url: string, roomId: string, hostToken = "") => {
     clientRef.current?.close();
-    const client = new SignalingClient(url, roomId, {
-      onMessage: (m) => handlersRef.current.onMessage(m),
-      onRejected: () => handlersRef.current.onRejected(),
-    });
+    const client = new SignalingClient(
+      url,
+      roomId,
+      {
+        onMessage: (m) => handlersRef.current.onMessage(m),
+        onRejected: () => handlersRef.current.onRejected(),
+      },
+      hostToken,
+    );
     clientRef.current = client;
     client.connect();
   }, []);

@@ -3,7 +3,8 @@
  *
  *   idle → requesting-media → media-denied | waiting-for-peer → connecting
  *        → connected ⇄ reconnecting → ended
- *   plus terminal `room-full` and `error` (error allows Retry).
+ *   plus terminal `room-full`, `link-ended` (the host ended it / link expired),
+ *   `not-found` (bad or unknown link) and `error` (error allows Retry).
  */
 export type CallStatus =
   | "idle"
@@ -15,6 +16,8 @@ export type CallStatus =
   | "reconnecting"
   | "ended"
   | "room-full"
+  | "link-ended"
+  | "not-found"
   | "error";
 
 export interface CallState {
@@ -33,12 +36,15 @@ export type CallEvent =
   | { type: "PC_CONNECTED" }
   | { type: "PC_INTERRUPTED" }
   | { type: "ROOM_FULL" }
+  | { type: "ROOM_ENDED" }
+  | { type: "NOT_FOUND" }
   | { type: "HANG_UP"; seconds: number }
   | { type: "FAIL"; message: string };
 
 export const initialCallState: CallState = { status: "idle" };
 
 const IN_CALL: CallStatus[] = ["waiting-for-peer", "connecting", "connected", "reconnecting"];
+const TERMINAL: CallStatus[] = ["ended", "room-full", "link-ended", "not-found"];
 
 export function callReducer(state: CallState, event: CallEvent): CallState {
   const s = state.status;
@@ -65,13 +71,19 @@ export function callReducer(state: CallState, event: CallEvent): CallState {
     case "PC_INTERRUPTED":
       return s === "connected" ? { status: "reconnecting" } : state;
     case "ROOM_FULL":
-      return s === "requesting-media" || s === "waiting-for-peer" ? { status: "room-full" } : state;
+      return s === "idle" || s === "requesting-media" || s === "waiting-for-peer"
+        ? { status: "room-full" }
+        : state;
+    case "ROOM_ENDED":
+      // The host ended the call; the link is now dead. Valid from idle (pre-join
+      // check) or any live state.
+      return TERMINAL.includes(s) ? state : { status: "link-ended" };
+    case "NOT_FOUND":
+      return s === "idle" ? { status: "not-found" } : state;
     case "HANG_UP":
       return IN_CALL.includes(s) ? { status: "ended", endedAfterSeconds: event.seconds } : state;
     case "FAIL":
-      return s === "ended" || s === "room-full"
-        ? state
-        : { status: "error", errorMessage: event.message };
+      return TERMINAL.includes(s) ? state : { status: "error", errorMessage: event.message };
   }
 }
 
@@ -96,6 +108,10 @@ export function statusText(state: CallState): string {
       return "Call ended";
     case "room-full":
       return "This call already has two people.";
+    case "link-ended":
+      return "This call has ended.";
+    case "not-found":
+      return "This call link isn't valid.";
     case "error":
       return state.errorMessage ?? "Something went wrong.";
   }

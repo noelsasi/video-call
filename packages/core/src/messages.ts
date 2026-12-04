@@ -23,22 +23,57 @@ export interface RTCIceCandidateLike {
 
 export const SIGNAL_TYPES = ["offer", "answer", "candidate", "bye"] as const;
 
+// ---- Roles and rooms ----
+
+/** The host creates the room (and can end it); everyone else is a guest. */
+export type Role = "host" | "guest";
+
+export type RoomStatus = "open" | "ended" | "not-found";
+
+/** POST /rooms (admin only) → a fresh room plus the host's private token. */
+export interface CreateRoomResponse {
+  roomId: string;
+  hostToken: string;
+}
+
+/** GET /rooms/:roomId → what a guest's browser checks before connecting. */
+export interface RoomStatusResponse {
+  status: RoomStatus;
+  /** true when the room already holds two people. */
+  full: boolean;
+}
+
 // ---- Client → server ----
 
 export type ClientMessage =
   | { action: "join"; resume?: boolean }
   | { action: "signal"; payload: SignalPayload }
+  | { action: "end" }
   | { action: "ping" };
 
 // ---- Server → client ----
 
 export type ServerMessage =
-  | { type: "joined"; peers: number }
+  | { type: "joined"; peers: number; role: Role }
   | { type: "peer-joined" }
   | { type: "peer-left" }
+  | { type: "room-ended" }
   | { type: "pong" }
   | { type: "error"; message: string }
   | SignalPayload;
+
+// ---- Peer-to-peer data channel (never touches the backend) ----
+
+/**
+ * Sent over the WebRTC data channel directly between the two browsers.
+ * The guest shares location only after consenting; the host displays it.
+ */
+export type DataChannelMessage = {
+  kind: "location";
+  lat: number;
+  lng: number;
+  accuracy: number;
+};
 
 // ---- ICE endpoint ----
 
@@ -73,6 +108,24 @@ export function parseServerMessage(raw: string): ServerMessage | null {
   try {
     const v: unknown = JSON.parse(raw);
     return isObject(v) && typeof v.type === "string" ? (v as ServerMessage) : null;
+  } catch {
+    return null;
+  }
+}
+
+export function parseDataChannelMessage(raw: string): DataChannelMessage | null {
+  try {
+    const v: unknown = JSON.parse(raw);
+    if (
+      isObject(v) &&
+      v.kind === "location" &&
+      typeof v.lat === "number" &&
+      typeof v.lng === "number" &&
+      typeof v.accuracy === "number"
+    ) {
+      return { kind: "location", lat: v.lat, lng: v.lng, accuracy: v.accuracy };
+    }
+    return null;
   } catch {
     return null;
   }

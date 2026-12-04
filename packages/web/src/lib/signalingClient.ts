@@ -28,11 +28,14 @@ export class SignalingClient {
     private readonly url: string,
     private readonly roomId: string,
     private readonly handlers: SignalingHandlers,
+    /** The host's token, appended so the server can grant host role. Empty for guests. */
+    private readonly hostTokenValue = "",
   ) {}
 
   connect(): void {
     this.closedByUs = false;
-    const ws = new WebSocket(`${this.url}?room=${encodeURIComponent(this.roomId)}`);
+    const host = this.hostTokenValue ? `&host=${encodeURIComponent(this.hostTokenValue)}` : "";
+    const ws = new WebSocket(`${this.url}?room=${encodeURIComponent(this.roomId)}${host}`);
     this.ws = ws;
 
     ws.onopen = () => {
@@ -49,7 +52,12 @@ export class SignalingClient {
       if (msg) this.handlers.onMessage(msg);
     };
 
-    ws.onclose = () => {
+    // A rejected handshake (e.g. 403 room full) may surface as `error`, `close`, or
+    // both depending on the runtime, so handle whichever comes first, once.
+    let down = false;
+    const onDown = () => {
+      if (down) return;
+      down = true;
       clearInterval(this.pingTimer);
       if (this.ws !== ws || this.closedByUs) return;
       if (!this.everOpened) {
@@ -58,6 +66,11 @@ export class SignalingClient {
       }
       const delay = Math.min(MAX_BACKOFF_MS, 1000 * 2 ** this.attempt++);
       this.retryTimer = setTimeout(() => this.connect(), delay);
+    };
+    ws.onclose = onDown;
+    ws.onerror = () => {
+      // After open, an error is always followed by close; before open it may not be.
+      if (ws.readyState !== WebSocket.OPEN) onDown();
     };
   }
 

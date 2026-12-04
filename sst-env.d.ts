@@ -2,12 +2,41 @@
 /* tslint:disable */
 /* eslint-disable */
 /* deno-fmt-ignore-file */
-import "sst"
+/* biome-ignore-all lint: auto-generated */
+
 declare module "sst" {
   export interface Resource {
-    "CloudflareTurnApiToken": { "type": "sst.sst.Secret"; "value": string }
-    "CloudflareTurnKeyId": { "type": "sst.sst.Secret"; "value": string }
-    "Connections": { "name": string; "type": "sst.aws.Dynamo" }
+    "AdminKey": {
+      "type": "sst.sst.Secret"
+      "value": string
+    }
+    "CloudflareTurnApiToken": {
+      "type": "sst.sst.Secret"
+      "value": string
+    }
+    "CloudflareTurnKeyId": {
+      "type": "sst.sst.Secret"
+      "value": string
+    }
+    "Connections": {
+      "name": string
+      "type": "sst.aws.Dynamo"
+    }
+    "Http": {
+      "type": "sst.aws.ApiGatewayV2"
+      "url": string
+    }
+    "Signaling": {
+      "managementEndpoint": string
+      "type": "sst.aws.ApiGatewayWebSocket"
+      "url": string
+    }
+    "Web": {
+      "type": "sst.aws.StaticSite"
+      "url": string
+    }
   }
 }
+
+import "sst"
 export {}

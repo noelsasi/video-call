@@ -98,3 +98,58 @@ describe("call state machine", () => {
     expect(statusText(at("reconnecting"))).toBe("Reconnecting…");
   });
 });
+
+describe("admin / link expiry transitions", () => {
+  it("ROOM_ENDED moves a live call to link-ended", () => {
+    for (const s of ["waiting-for-peer", "connecting", "connected", "reconnecting"] as const) {
+      expect(callReducer(at(s), { type: "ROOM_ENDED" }).status).toBe("link-ended");
+    }
+  });
+
+  it("ROOM_ENDED works from idle (guest pre-join check)", () => {
+    expect(callReducer(initialCallState, { type: "ROOM_ENDED" }).status).toBe("link-ended");
+  });
+
+  it("ROOM_ENDED does not override another terminal state", () => {
+    const ended = at("ended");
+    expect(callReducer(ended, { type: "ROOM_ENDED" })).toBe(ended);
+    const full = at("room-full");
+    expect(callReducer(full, { type: "ROOM_ENDED" })).toBe(full);
+  });
+
+  it("NOT_FOUND only from idle", () => {
+    expect(callReducer(initialCallState, { type: "NOT_FOUND" }).status).toBe("not-found");
+    expect(callReducer(at("connected"), { type: "NOT_FOUND" }).status).toBe("connected");
+  });
+
+  it("ROOM_FULL works from idle (pre-join check)", () => {
+    expect(callReducer(initialCallState, { type: "ROOM_FULL" }).status).toBe("room-full");
+  });
+
+  it("link-ended and not-found are terminal", () => {
+    for (const term of ["link-ended", "not-found"] as const) {
+      const st = at(term);
+      expect(callReducer(st, { type: "JOIN" })).toBe(st);
+      expect(callReducer(st, { type: "FAIL", message: "x" })).toBe(st);
+    }
+  });
+
+  it("every state (incl. new ones) has friendly text", () => {
+    const all = [
+      "idle",
+      "requesting-media",
+      "media-denied",
+      "waiting-for-peer",
+      "connecting",
+      "connected",
+      "reconnecting",
+      "ended",
+      "room-full",
+      "link-ended",
+      "not-found",
+      "error",
+    ] as const;
+    for (const s of all) expect(statusText(at(s)).length).toBeGreaterThan(3);
+    expect(statusText(at("link-ended"))).toBe("This call has ended.");
+  });
+});
