@@ -9,6 +9,8 @@ export interface PeerHandlers {
   onConnectionState(state: RTCPeerConnectionState): void;
   /** A message arrived over the peer-to-peer data channel (e.g. the guest's location). */
   onData(message: DataChannelMessage): void;
+  /** The data channel opened (again, after a reconnect); queued data can be sent now. */
+  onDataOpen?(): void;
 }
 
 interface Session {
@@ -48,6 +50,11 @@ export function usePeerConnection(handlers: PeerHandlers) {
       const msg = typeof e.data === "string" ? parseDataChannelMessage(e.data) : null;
       if (msg) h.current.onData(msg);
     };
+    const opened = () => {
+      if (session.current === s) h.current.onDataOpen?.();
+    };
+    if (channel.readyState === "open") opened();
+    else channel.onopen = opened;
   };
 
   /** Replace any existing connection with a fresh one using the same local stream. */

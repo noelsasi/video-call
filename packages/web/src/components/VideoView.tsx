@@ -1,4 +1,5 @@
 import { useEffect, useRef } from "react";
+import { cn } from "@/lib/utils";
 
 interface Props {
   stream: MediaStream | null;
@@ -20,7 +21,7 @@ export function VideoView({ stream, muted, mirrored, className, label }: Props) 
   return (
     <video
       ref={ref}
-      className={`${className ?? ""} ${mirrored ? "mirrored" : ""}`}
+      className={cn("h-full w-full object-cover", mirrored && "mirrored", className)}
       autoPlay
       playsInline
       muted={muted}

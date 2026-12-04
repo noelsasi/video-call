@@ -27,8 +27,8 @@ export function preflightHeaders(
   if (!base["Access-Control-Allow-Origin"]) return base; // disallowed origin: no CORS grant
   return {
     ...base,
-    "Access-Control-Allow-Methods": "GET, POST, OPTIONS",
-    "Access-Control-Allow-Headers": "content-type, x-admin-key",
+    "Access-Control-Allow-Methods": "GET, POST, DELETE, OPTIONS",
+    "Access-Control-Allow-Headers": "content-type, x-admin-key, x-host-token",
     "Access-Control-Max-Age": "600",
   };
 }

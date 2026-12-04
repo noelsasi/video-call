@@ -9,8 +9,8 @@ import type {
 import { callReducer, initialCallState, statusText } from "../lib/callMachine";
 import { config } from "../lib/config";
 import { fetchIceServers } from "../lib/ice";
-import { fetchRoomStatus, hostToken } from "../lib/rooms";
-import { getLocation, type GeoResult } from "../lib/location";
+import { adminKey, endRoom, fetchRoomStatus, hostToken } from "../lib/rooms";
+import { getLocation, type GeoPosition } from "../lib/location";
 import { useCallTimer } from "./useCallTimer";
 import { useMedia, type MediaError } from "./useMedia";
 import { usePeerConnection } from "./usePeerConnection";
@@ -18,6 +18,23 @@ import { useSignaling } from "./useSignaling";
 
 /** How long to wait for an ICE restart (or the offerer's restart) before giving up. */
 const RECOVERY_TIMEOUT_MS = 20_000;
+
+function withTimeout<T>(p: Promise<T>, ms: number): Promise<T> {
+  return Promise.race([
+    p,
+    new Promise<T>((_, reject) => setTimeout(() => reject(new Error("timed out")), ms)),
+  ]);
+}
+
+/**
+ * Guest location sharing. The browser's own Allow/Block prompt is the consent;
+ * the UI also tells the guest plainly that the host sees it.
+ *   asking  → waiting on the browser prompt
+ *   pending → allowed; sends as soon as the call's data channel opens
+ *   shared  → sent to the host
+ *   denied  → blocked or unavailable (the guest can tap Share to try again)
+ */
+export type LocationShare = "idle" | "asking" | "pending" | "shared" | "denied";
 
 export interface GuestLocation {
   lat: number;
@@ -39,9 +56,11 @@ export function useCall(roomId: string) {
   const [role, setRole] = useState<Role>(isHost ? "host" : "guest");
   // Host side: the guest's shared location. Guest side: the status of its own share.
   const [guestLocation, setGuestLocation] = useState<GuestLocation | null>(null);
-  const [locationShare, setLocationShare] = useState<"idle" | "sharing" | "shared" | "denied">(
-    "idle",
-  );
+  const [locationShare, setLocationShare] = useState<LocationShare>("idle");
+  // Host hang-up: true while the end request is in flight; false afterwards if the
+  // server could not confirm the link expired.
+  const [hangingUp, setHangingUp] = useState(false);
+  const [endConfirmed, setEndConfirmed] = useState(true);
 
   const media = useMedia();
   const timer = useCallTimer();
@@ -52,6 +71,8 @@ export function useCall(roomId: string) {
   const answererWaitedForRestart = useRef(false);
   const sendSignalRef = useRef<(p: SignalPayload) => void>(() => {});
   const onPcStateRef = useRef<(s: RTCPeerConnectionState) => void>(() => {});
+  const ending = useRef(false);
+  const myPosition = useRef<GeoPosition | null>(null);
 
   const peer = usePeerConnection({
     sendSignal: (p) => sendSignalRef.current(p),
@@ -62,7 +83,15 @@ export function useCall(roomId: string) {
         setGuestLocation({ lat: msg.lat, lng: msg.lng, accuracy: msg.accuracy });
       }
     },
+    // (Re)opened channel, e.g. after a reconnect: send the guest's location again.
+    onDataOpen: () => sendMyPosition(),
   });
+
+  /** Send the guest's position if we have one and the data channel is open. */
+  const sendMyPosition = () => {
+    const pos = myPosition.current;
+    if (pos && peer.sendData({ kind: "location", ...pos })) setLocationShare("shared");
+  };
 
   const clearRecovery = () => {
     clearTimeout(recoveryTimer.current);
@@ -95,10 +124,29 @@ export function useCall(roomId: string) {
     signaling.close();
   };
 
-  /** Hang up. The host ends the room for everyone; a guest just leaves. */
-  const finish = () => {
+  /**
+   * Hang up. The host ends the room for everyone (and the link for good); a guest
+   * just leaves. The host waits for the server to confirm before closing anything,
+   * so the guest is always told the call ended.
+   */
+  const finish = async () => {
+    if (ending.current) return;
+    ending.current = true;
     if (role === "host") {
-      signaling.send({ action: "end" });
+      setHangingUp(true);
+      try {
+        await withTimeout(
+          endRoom(roomId, {
+            hostToken: hostToken.get(roomId) || undefined,
+            adminKey: adminKey.get() || undefined,
+          }),
+          8000,
+        );
+        hostToken.clear(roomId);
+      } catch (err) {
+        console.warn("Could not confirm the call ended:", (err as Error).message);
+        setEndConfirmed(false);
+      }
     } else {
       signaling.send({ action: "signal", payload: { type: "bye" } });
     }
@@ -108,10 +156,25 @@ export function useCall(roomId: string) {
     dispatch({ type: "HANG_UP", seconds });
   };
 
+  /**
+   * The connection failed. For a guest, first check whether the host ended the
+   * call: if so, show "call ended" (no Retry), otherwise offer Retry.
+   */
   const fail = (message: string) => {
     timer.stop();
     teardown(); // leaving the room lets the other side reset to waiting
-    dispatch({ type: "FAIL", message });
+    if (role === "host") {
+      dispatch({ type: "FAIL", message });
+      return;
+    }
+    void fetchRoomStatus(roomId).then((r) => {
+      if (r.status === "ended" || r.status === "not-found") {
+        media.stop();
+        dispatch({ type: "ROOM_ENDED" });
+      } else {
+        dispatch({ type: "FAIL", message });
+      }
+    });
   };
 
   const linkEnded = () => {
@@ -143,7 +206,9 @@ export function useCall(roomId: string) {
         backToWaiting();
         return;
       case "room-ended":
-        // The host ended the call; the link is now dead.
+        // The host ended the call; the link is now dead. (The host itself also
+        // receives this while its own end request is in flight: ignore it.)
+        if (ending.current) return;
         linkEnded();
         return;
       case "offer":
@@ -234,6 +299,23 @@ export function useCall(roomId: string) {
     };
   }, [isHost, roomId]);
 
+  /** Ask the browser for the guest's location (shows its native Allow/Block prompt). */
+  const requestLocation = async () => {
+    setLocationShare("asking");
+    const result = await getLocation();
+    if (!result.ok) {
+      setLocationShare("denied");
+      return;
+    }
+    myPosition.current = result.position;
+    setLocationShare("pending");
+    sendMyPosition(); // goes now if already connected; otherwise when the channel opens
+  };
+  const requestLocationRef = useRef(requestLocation);
+  useLayoutEffect(() => {
+    requestLocationRef.current = requestLocation;
+  });
+
   /** Must run from a click: browsers only show the permission prompt on a user gesture. */
   const join = useCallback(async () => {
     dispatch({ type: "JOIN" });
@@ -250,18 +332,13 @@ export function useCall(roomId: string) {
     setRelay(ice.relay);
     dispatch({ type: "MEDIA_GRANTED" });
     signaling.connect(config.wsUrl, roomId, hostToken.get(roomId));
-  }, [media, roomId, signaling]);
+    // Guests: right after camera and mic, the browser asks about location too.
+    // Nothing is sent unless they allow it; it reaches the host peer-to-peer.
+    if (!isHost && !myPosition.current) void requestLocationRef.current();
+  }, [isHost, media, roomId, signaling]);
 
-  /** Guest action: consent to sharing location, then send it to the host. */
-  const shareLocation = useCallback(async () => {
-    setLocationShare("sharing");
-    const result: GeoResult = await getLocation();
-    if (result.ok) {
-      setLocationShare(peer.sendData({ kind: "location", ...result.position }) ? "shared" : "idle");
-    } else {
-      setLocationShare("denied");
-    }
-  }, [peer]);
+  /** Guest action: share location after having blocked or dismissed the prompt. */
+  const shareLocation = useCallback(() => void requestLocationRef.current(), []);
 
   return {
     state,
@@ -281,6 +358,8 @@ export function useCall(roomId: string) {
     shareLocation,
     join,
     retry: join,
-    hangUp: finish,
+    hangUp: () => void finish(),
+    hangingUp,
+    endConfirmed,
   };
 }

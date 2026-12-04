@@ -54,10 +54,12 @@ export default $config({
     // Only someone holding this key can create rooms (POST /rooms).
     const adminKey = new sst.Secret("AdminKey");
 
-    // ---- DynamoDB: room membership + connection lookup, 24h TTL ----
+    // ---- DynamoDB: rooms, room membership, connection lookup; 24h TTL ----
     const table = new sst.aws.Dynamo("Connections", {
-      fields: { pk: "string", sk: "string" },
+      fields: { pk: "string", sk: "string", gsi1pk: "string", createdAt: "number" },
       primaryIndex: { hashKey: "pk", rangeKey: "sk" },
+      // The admin's room list: every room record has gsi1pk = "ROOMS".
+      globalIndexes: { ByCreated: { hashKey: "gsi1pk", rangeKey: "createdAt" } },
       ttl: "expiresAt",
       // SST defaults to on-demand (PAY_PER_REQUEST) billing.
     });
@@ -88,7 +90,6 @@ export default $config({
     ws.route("$default", signaling("default"));
     ws.route("join", signaling("join"));
     ws.route("signal", signaling("signal"));
-    ws.route("end", signaling("end"));
     ws.route("ping", signaling("ping"));
 
     // ---- HTTP API: GET /ice ----
@@ -142,11 +143,35 @@ export default $config({
     });
 
     // Room management. Creating a room needs the admin key; checking status is public.
+    // Admin only (x-admin-key): create, list, and re-issue host tokens.
     http.route("POST /rooms", {
       handler: "packages/functions/src/rooms/create.handler",
       link: [table, adminKey],
       environment: { ALLOWED_ORIGINS: allowedOrigins },
     });
+    http.route("GET /rooms", {
+      handler: "packages/functions/src/rooms/list.handler",
+      link: [table, adminKey],
+      environment: { ALLOWED_ORIGINS: allowedOrigins },
+    });
+    http.route("POST /rooms/{roomId}/host", {
+      handler: "packages/functions/src/rooms/host.handler",
+      link: [table, adminKey],
+      environment: { ALLOWED_ORIGINS: allowedOrigins },
+    });
+    http.route("DELETE /rooms/{roomId}", {
+      handler: "packages/functions/src/rooms/delete.handler",
+      link: [table, adminKey],
+      environment: { ALLOWED_ORIGINS: allowedOrigins },
+    });
+    // Host (x-host-token) or admin: end the call and expire the link for good.
+    // Linking `ws` lets it tell connected guests `room-ended`.
+    http.route("POST /rooms/{roomId}/end", {
+      handler: "packages/functions/src/rooms/end.handler",
+      link: [table, adminKey, ws],
+      environment: { ALLOWED_ORIGINS: allowedOrigins },
+    });
+    // Public: a guest's pre-join status check.
     http.route("GET /rooms/{roomId}", {
       handler: "packages/functions/src/rooms/status.handler",
       link: [table],

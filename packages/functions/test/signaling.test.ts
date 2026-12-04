@@ -3,7 +3,6 @@ import { handler as connect } from "../src/signaling/connect";
 import { handler as join } from "../src/signaling/join";
 import { handler as signal } from "../src/signaling/signal";
 import { handler as disconnect } from "../src/signaling/disconnect";
-import { handler as end } from "../src/signaling/end";
 import { handler as ping } from "../src/signaling/ping";
 import { handler as fallback } from "../src/signaling/default";
 import { sha256 } from "../src/lib/secrets";
@@ -185,32 +184,6 @@ describe("signal", () => {
     expect(res).toMatchObject({ statusCode: 200 });
     expect(db.roomMembers(ROOM)).toEqual(["A"]);
     expect(db.items.has("CONN#B|META")).toBe(false);
-  });
-});
-
-describe("end", () => {
-  it("host ends the room: marks it ended and tells the guest", async () => {
-    const db = installFakeTable();
-    const ws = installFakeSockets(["A", "B"]);
-    db.seedRoom(ROOM, { hostTokenHash: HOST_HASH });
-    db.seed(ROOM, "A", "host");
-    db.seed(ROOM, "B", "guest");
-    const res = await end(wsEvent("A", { body: { action: "end" } }));
-    expect(res).toMatchObject({ statusCode: 200 });
-    expect(db.room(ROOM)?.status).toBe("ended");
-    expect(ws.posts).toEqual([{ to: "B", data: { type: "room-ended" } }]);
-  });
-
-  it("a guest cannot end the room", async () => {
-    const db = installFakeTable();
-    const ws = installFakeSockets(["A", "B"]);
-    db.seedRoom(ROOM, { hostTokenHash: HOST_HASH });
-    db.seed(ROOM, "A", "host");
-    db.seed(ROOM, "B", "guest");
-    const res = await end(wsEvent("B", { body: { action: "end" } }));
-    expect(res).toMatchObject({ statusCode: 403 });
-    expect(db.room(ROOM)?.status).toBe("open");
-    expect(ws.posts).toEqual([]);
   });
 });
 

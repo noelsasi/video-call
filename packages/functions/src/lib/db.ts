@@ -1,5 +1,6 @@
 import { DynamoDBClient } from "@aws-sdk/client-dynamodb";
 import {
+  DeleteCommand,
   DynamoDBDocumentClient,
   GetCommand,
   PutCommand,
@@ -12,12 +13,16 @@ import type { Role, RoomStatus } from "@video-call/core";
 
 /**
  * Single-table layout:
- *   Room record:       pk = ROOM#<roomId>       sk = ROOM          (status, hostTokenHash)
- *   Room membership:   pk = ROOM#<roomId>       sk = CONN#<connId> (role)
- *   Connection lookup: pk = CONN#<connId>       sk = META          (roomId, role)
- * Every item carries `expiresAt` (TTL, 24h). Nothing else is stored.
+ *   Room record:       pk = ROOM#<roomId>  sk = ROOM          (status, hostTokenHash, label,
+ *                                                              createdAt, endedAt, gsi1pk)
+ *   Room membership:   pk = ROOM#<roomId>  sk = CONN#<connId> (role)
+ *   Connection lookup: pk = CONN#<connId>  sk = META          (roomId, role)
+ * Room records also carry gsi1pk = "ROOMS" so the admin's list is one query on
+ * the ByCreated index (newest first). Every item carries `expiresAt` (TTL, 24h).
  */
 const TTL_SECONDS = 24 * 60 * 60;
+export const ROOMS_INDEX = "ByCreated";
+const ROOMS_GSI_PK = "ROOMS";
 
 export const ddb = DynamoDBDocumentClient.from(new DynamoDBClient({}));
 const table = () => Resource.Connections.name;
@@ -30,20 +35,39 @@ const nowSeconds = () => Math.floor(Date.now() / 1000);
 // ---- Room records ----
 
 export interface Room {
-  status: RoomStatus;
+  roomId: string;
+  status: Exclude<RoomStatus, "not-found">;
   hostTokenHash: string;
+  label: string;
+  createdAt: number;
+  endedAt?: number;
+}
+
+function toRoom(item: Record<string, unknown> | undefined): Room | undefined {
+  if (!item || (item.status !== "open" && item.status !== "ended")) return undefined;
+  return {
+    roomId: String(item.pk).slice("ROOM#".length),
+    status: item.status,
+    hostTokenHash: String(item.hostTokenHash ?? ""),
+    label: typeof item.label === "string" ? item.label : "",
+    createdAt: Number(item.createdAt ?? 0),
+    endedAt: typeof item.endedAt === "number" ? item.endedAt : undefined,
+  };
 }
 
 /** Create the room record. Fails if a room with this ID already exists. */
-export async function createRoom(roomId: string, hostTokenHash: string): Promise<void> {
+export async function createRoom(roomId: string, hostTokenHash: string, label = ""): Promise<void> {
   await ddb.send(
     new PutCommand({
       TableName: table(),
       Item: {
         pk: roomPk(roomId),
         sk: "ROOM",
+        gsi1pk: ROOMS_GSI_PK,
         status: "open" satisfies RoomStatus,
         hostTokenHash,
+        label,
+        createdAt: Date.now(),
         expiresAt: nowSeconds() + TTL_SECONDS,
       },
       ConditionExpression: "attribute_not_exists(pk)",
@@ -59,18 +83,60 @@ export async function getRoom(roomId: string): Promise<Room | undefined> {
       ConsistentRead: true,
     }),
   );
-  const item = res.Item;
-  if (!item || (item.status !== "open" && item.status !== "ended")) return undefined;
-  return { status: item.status as RoomStatus, hostTokenHash: String(item.hostTokenHash ?? "") };
+  return toRoom(res.Item);
 }
 
-/** Mark the room ended. The link then stops working at $connect. */
+/** The admin's rooms, newest first (rooms vanish after their 24h TTL). */
+export async function listRooms(limit = 50): Promise<Room[]> {
+  const res = await ddb.send(
+    new QueryCommand({
+      TableName: table(),
+      IndexName: ROOMS_INDEX,
+      KeyConditionExpression: "gsi1pk = :pk",
+      FilterExpression: "expiresAt > :now",
+      ExpressionAttributeValues: { ":pk": ROOMS_GSI_PK, ":now": nowSeconds() },
+      ScanIndexForward: false,
+      Limit: limit,
+    }),
+  );
+  return (res.Items ?? []).map((i) => toRoom(i)).filter((r): r is Room => !!r);
+}
+
+/** Mark the room ended. The link then stops working at $connect, permanently. */
 export async function endRoom(roomId: string): Promise<void> {
   await ddb.send(
     new UpdateCommand({
       TableName: table(),
       Key: { pk: roomPk(roomId), sk: "ROOM" },
-      UpdateExpression: "SET #s = :ended",
+      UpdateExpression: "SET #s = :ended, endedAt = :at",
+      ConditionExpression: "attribute_exists(pk)",
+      ExpressionAttributeNames: { "#s": "status" },
+      ExpressionAttributeValues: { ":ended": "ended" satisfies RoomStatus, ":at": Date.now() },
+    }),
+  );
+}
+
+/** Replace the host token of an open room (lets the admin host from any device). */
+export async function setHostTokenHash(roomId: string, hostTokenHash: string): Promise<void> {
+  await ddb.send(
+    new UpdateCommand({
+      TableName: table(),
+      Key: { pk: roomPk(roomId), sk: "ROOM" },
+      UpdateExpression: "SET hostTokenHash = :h",
+      ConditionExpression: "#s = :open",
+      ExpressionAttributeNames: { "#s": "status" },
+      ExpressionAttributeValues: { ":h": hostTokenHash, ":open": "open" satisfies RoomStatus },
+    }),
+  );
+}
+
+/** Delete an ended room's record. Fails (conditional check) if the room is still open. */
+export async function deleteRoom(roomId: string): Promise<void> {
+  await ddb.send(
+    new DeleteCommand({
+      TableName: table(),
+      Key: { pk: roomPk(roomId), sk: "ROOM" },
+      ConditionExpression: "#s = :ended",
       ExpressionAttributeNames: { "#s": "status" },
       ExpressionAttributeValues: { ":ended": "ended" satisfies RoomStatus },
     }),

@@ -9,18 +9,22 @@ import { removeConnection } from "./db";
 
 const clients = new Map<string, ApiGatewayManagementApiClient>();
 
-/** Management API client for the API/stage that invoked this Lambda. */
-export function managementClient(
-  event: APIGatewayProxyWebsocketEventV2,
-): ApiGatewayManagementApiClient {
-  const { domainName, stage } = event.requestContext;
-  const endpoint = `https://${domainName}/${stage}`;
+/** Management API client for a given endpoint (cached per endpoint). */
+export function managementClientFor(endpoint: string): ApiGatewayManagementApiClient {
   let client = clients.get(endpoint);
   if (!client) {
     client = new ApiGatewayManagementApiClient({ endpoint });
     clients.set(endpoint, client);
   }
   return client;
+}
+
+/** Management API client for the API/stage that invoked this Lambda. */
+export function managementClient(
+  event: APIGatewayProxyWebsocketEventV2,
+): ApiGatewayManagementApiClient {
+  const { domainName, stage } = event.requestContext;
+  return managementClientFor(`https://${domainName}/${stage}`);
 }
 
 export function isGoneError(err: unknown): boolean {

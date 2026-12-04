@@ -7,6 +7,7 @@ import {
 } from "@aws-sdk/client-apigatewaymanagementapi";
 import { ConditionalCheckFailedException } from "@aws-sdk/client-dynamodb";
 import {
+  DeleteCommand,
   GetCommand,
   PutCommand,
   QueryCommand,
@@ -43,10 +44,36 @@ export function installFakeTable() {
       return {};
     }
     if (cmd instanceof UpdateCommand) {
-      const existing = items.get(k(cmd.input.Key!.pk, cmd.input.Key!.sk));
-      if (existing && cmd.input.ExpressionAttributeValues?.[":ended"]) {
-        existing.status = cmd.input.ExpressionAttributeValues[":ended"];
+      // Supports the shapes db.ts uses: "SET a = :x, #b = :y" plus
+      // "attribute_exists(pk)" or "#n = :v" conditions.
+      const { Key, UpdateExpression, ConditionExpression } = cmd.input;
+      const names = cmd.input.ExpressionAttributeNames ?? {};
+      const values = cmd.input.ExpressionAttributeValues ?? {};
+      const name = (n: string) => names[n] ?? n;
+      const existing = items.get(k(Key!.pk, Key!.sk));
+      const fail = () => {
+        throw new ConditionalCheckFailedException({ message: "condition", $metadata: {} });
+      };
+      if (ConditionExpression === "attribute_exists(pk)" && !existing) fail();
+      const eq = ConditionExpression?.match(/^(\S+) = (:\w+)$/);
+      if (eq && (!existing || existing[name(eq[1]!)] !== values[eq[2]!])) fail();
+      if (!existing) return {};
+      for (const part of UpdateExpression!.replace(/^SET /, "").split(",")) {
+        const [lhs, rhs] = part.split("=").map((x) => x.trim());
+        existing[name(lhs!)] = values[rhs!];
       }
+      return {};
+    }
+    if (cmd instanceof DeleteCommand) {
+      const key = k(cmd.input.Key!.pk, cmd.input.Key!.sk);
+      const existing = items.get(key);
+      const names = cmd.input.ExpressionAttributeNames ?? {};
+      const values = cmd.input.ExpressionAttributeValues ?? {};
+      const eq = cmd.input.ConditionExpression?.match(/^(\S+) = (:\w+)$/);
+      if (eq && (!existing || existing[names[eq[1]!] ?? eq[1]!] !== values[eq[2]!])) {
+        throw new ConditionalCheckFailedException({ message: "condition", $metadata: {} });
+      }
+      items.delete(key);
       return {};
     }
     if (cmd instanceof GetCommand) {
@@ -54,6 +81,13 @@ export function installFakeTable() {
     }
     if (cmd instanceof QueryCommand) {
       const v = cmd.input.ExpressionAttributeValues!;
+      if (cmd.input.IndexName) {
+        // The ByCreated index: rooms by gsi1pk, newest first.
+        const Items = [...items.values()]
+          .filter((i) => i.gsi1pk === v[":pk"] && Number(i.expiresAt) > Number(v[":now"]))
+          .sort((a, b) => Number(b.createdAt) - Number(a.createdAt));
+        return { Items };
+      }
       const Items = [...items.values()].filter(
         (i) =>
           i.pk === v[":pk"] &&
@@ -68,12 +102,23 @@ export function installFakeTable() {
   return {
     items,
     /** Create the ROOM record. */
-    seedRoom(roomId: string, opts: { status?: RoomStatus; hostTokenHash?: string } = {}) {
+    seedRoom(
+      roomId: string,
+      opts: {
+        status?: RoomStatus;
+        hostTokenHash?: string;
+        label?: string;
+        createdAt?: number;
+      } = {},
+    ) {
       items.set(k(`ROOM#${roomId}`, "ROOM"), {
         pk: `ROOM#${roomId}`,
         sk: "ROOM",
+        gsi1pk: "ROOMS",
         status: opts.status ?? "open",
         hostTokenHash: opts.hostTokenHash ?? "",
+        label: opts.label ?? "",
+        createdAt: opts.createdAt ?? Date.now(),
         expiresAt: expiresAt(),
       });
     },
@@ -158,6 +203,7 @@ export function httpEvent(
     headers?: Record<string, string>;
     pathParameters?: Record<string, string>;
     origin?: string;
+    body?: unknown;
   } = {},
 ) {
   const headers = { ...(opts.headers ?? {}) };
@@ -165,6 +211,7 @@ export function httpEvent(
   return {
     headers,
     pathParameters: opts.pathParameters,
+    body: opts.body === undefined ? undefined : JSON.stringify(opts.body),
     requestContext: { http: { method: "GET" } },
     isBase64Encoded: false,
   } as never;

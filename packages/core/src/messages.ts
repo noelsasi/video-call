@@ -30,9 +30,22 @@ export type Role = "host" | "guest";
 
 export type RoomStatus = "open" | "ended" | "not-found";
 
+/** Longest label an admin can give a room (e.g. "Call with Priya"). */
+export const MAX_ROOM_LABEL = 60;
+
+/** POST /rooms (admin only) body. */
+export interface CreateRoomRequest {
+  label?: string;
+}
+
 /** POST /rooms (admin only) → a fresh room plus the host's private token. */
 export interface CreateRoomResponse {
   roomId: string;
+  hostToken: string;
+}
+
+/** POST /rooms/:roomId/host (admin only) → a new host token for an open room. */
+export interface HostTokenResponse {
   hostToken: string;
 }
 
@@ -43,12 +56,28 @@ export interface RoomStatusResponse {
   full: boolean;
 }
 
+/** One row of the admin's room list. */
+export interface RoomSummary {
+  roomId: string;
+  label: string;
+  status: "open" | "ended";
+  /** Epoch milliseconds. */
+  createdAt: number;
+  endedAt?: number;
+  /** People connected right now (0 for ended rooms). */
+  peers: number;
+}
+
+/** GET /rooms (admin only), newest first. */
+export interface ListRoomsResponse {
+  rooms: RoomSummary[];
+}
+
 // ---- Client → server ----
 
 export type ClientMessage =
   | { action: "join"; resume?: boolean }
   | { action: "signal"; payload: SignalPayload }
-  | { action: "end" }
   | { action: "ping" };
 
 // ---- Server → client ----

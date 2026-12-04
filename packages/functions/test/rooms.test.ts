@@ -2,7 +2,7 @@ import { beforeAll, describe, expect, it, vi } from "vitest";
 import { handler as create } from "../src/rooms/create";
 import { handler as status } from "../src/rooms/status";
 import { sha256 } from "../src/lib/secrets";
-import { httpEvent, installFakeTable } from "./fakes";
+import { httpEvent, installFakeSockets, installFakeTable, wsEvent } from "./fakes";
 
 const ADMIN = "s3cret-admin-key"; // matches test/setup.ts mock
 const ORIGIN = "http://localhost:5173";
@@ -101,5 +101,164 @@ describe("OPTIONS preflight", () => {
     };
     expect(res.headers["Access-Control-Allow-Origin"]).toBeUndefined();
     expect(res.headers["Access-Control-Allow-Methods"]).toBeUndefined();
+  });
+});
+
+describe("room management", () => {
+  const ROOM = "room_abcdefghijkl1234";
+  const admin = { "x-admin-key": ADMIN };
+
+  it("POST /rooms stores a trimmed, capped label", async () => {
+    const db = installFakeTable();
+    const res = await create(
+      httpEvent({ headers: admin, body: { label: "  Call with Priya  " + "x".repeat(100) } }),
+    );
+    const { roomId } = body(res);
+    const label = String(db.room(roomId)?.label);
+    expect(label.startsWith("Call with Priya")).toBe(true);
+    expect(label.length).toBeLessThanOrEqual(60);
+  });
+
+  it("GET /rooms lists rooms newest first with live peer counts (admin only)", async () => {
+    const { handler: list } = await import("../src/rooms/list");
+    const db = installFakeTable();
+    db.seedRoom("older_room_aaaaaaaa", { label: "Old", createdAt: 1000, status: "ended" });
+    db.seedRoom("newer_room_bbbbbbbb", { label: "New", createdAt: 2000 });
+    db.seed("newer_room_bbbbbbbb", "A", "host");
+
+    expect(await list(httpEvent())).toMatchObject({ statusCode: 401 });
+
+    const { rooms } = body(await list(httpEvent({ headers: admin })));
+    expect(rooms.map((r: { label: string }) => r.label)).toEqual(["New", "Old"]);
+    expect(rooms[0]).toMatchObject({ roomId: "newer_room_bbbbbbbb", status: "open", peers: 1 });
+    expect(rooms[1]).toMatchObject({ status: "ended", peers: 0 });
+    // Host token hashes never leave the server.
+    expect(JSON.stringify(rooms)).not.toContain("hostTokenHash");
+  });
+
+  it("POST /rooms/:id/host issues a working token for an open room only", async () => {
+    const { handler: host } = await import("../src/rooms/host");
+    const db = installFakeTable();
+    db.seedRoom(ROOM, { hostTokenHash: "old" });
+    const ev = httpEvent({ headers: admin, pathParameters: { roomId: ROOM } });
+
+    expect(await host(httpEvent({ pathParameters: { roomId: ROOM } }))).toMatchObject({
+      statusCode: 401,
+    });
+    const { hostToken } = body(await host(ev));
+    expect(db.room(ROOM)?.hostTokenHash).toBe(sha256(hostToken));
+
+    db.seedRoom("ended_room_cccccccc", { status: "ended" });
+    expect(
+      await host(httpEvent({ headers: admin, pathParameters: { roomId: "ended_room_cccccccc" } })),
+    ).toMatchObject({ statusCode: 410 });
+  });
+});
+
+describe("POST /rooms/:id/end", () => {
+  const ROOM = "room_abcdefghijkl1234";
+  const TOKEN = "the-host-token";
+
+  it("the host ends the call: room ended for good and the guest is told", async () => {
+    const { handler: end } = await import("../src/rooms/end");
+    const db = installFakeTable();
+    const ws = installFakeSockets(["A", "B"]);
+    db.seedRoom(ROOM, { hostTokenHash: sha256(TOKEN) });
+    db.seed(ROOM, "A", "host");
+    db.seed(ROOM, "B", "guest");
+
+    const res = await end(
+      httpEvent({ headers: { "x-host-token": TOKEN }, pathParameters: { roomId: ROOM } }),
+    );
+    expect(res).toMatchObject({ statusCode: 200 });
+    expect(db.room(ROOM)?.status).toBe("ended");
+    expect(typeof db.room(ROOM)?.endedAt).toBe("number");
+    expect(ws.posts).toEqual([
+      { to: "A", data: { type: "room-ended" } },
+      { to: "B", data: { type: "room-ended" } },
+    ]);
+  });
+
+  it("works even after the host's socket is already gone (no race with $disconnect)", async () => {
+    const { handler: end } = await import("../src/rooms/end");
+    const db = installFakeTable();
+    const ws = installFakeSockets(["B"]);
+    db.seedRoom(ROOM, { hostTokenHash: sha256(TOKEN) });
+    db.seed(ROOM, "B", "guest"); // host's connection items already deleted
+    const res = await end(
+      httpEvent({ headers: { "x-host-token": TOKEN }, pathParameters: { roomId: ROOM } }),
+    );
+    expect(res).toMatchObject({ statusCode: 200 });
+    expect(db.room(ROOM)?.status).toBe("ended");
+    expect(ws.posts).toEqual([{ to: "B", data: { type: "room-ended" } }]);
+  });
+
+  it("the admin can end a room without joining it", async () => {
+    const { handler: end } = await import("../src/rooms/end");
+    const db = installFakeTable();
+    installFakeSockets([]);
+    db.seedRoom(ROOM, { hostTokenHash: sha256(TOKEN) });
+    const res = await end(
+      httpEvent({ headers: { "x-admin-key": ADMIN }, pathParameters: { roomId: ROOM } }),
+    );
+    expect(res).toMatchObject({ statusCode: 200 });
+    expect(db.room(ROOM)?.status).toBe("ended");
+  });
+
+  it("a guest (no token) or a wrong token cannot end the room", async () => {
+    const { handler: end } = await import("../src/rooms/end");
+    const db = installFakeTable();
+    installFakeSockets(["B"]);
+    db.seedRoom(ROOM, { hostTokenHash: sha256(TOKEN) });
+    for (const headers of [{}, { "x-host-token": "wrong" }] as Record<string, string>[]) {
+      expect(await end(httpEvent({ headers, pathParameters: { roomId: ROOM } }))).toMatchObject({
+        statusCode: 401,
+      });
+    }
+    expect(db.room(ROOM)?.status).toBe("open");
+  });
+
+  it("after ending, the link can never be joined again", async () => {
+    const { handler: end } = await import("../src/rooms/end");
+    const { handler: connect } = await import("../src/signaling/connect");
+    const db = installFakeTable();
+    installFakeSockets([]);
+    db.seedRoom(ROOM, { hostTokenHash: sha256(TOKEN) });
+    await end(httpEvent({ headers: { "x-host-token": TOKEN }, pathParameters: { roomId: ROOM } }));
+    const guest = await connect(wsEvent("G", { room: ROOM }));
+    const host = await connect(wsEvent("H", { room: ROOM, host: TOKEN }));
+    expect(guest).toMatchObject({ statusCode: 403 });
+    expect(host).toMatchObject({ statusCode: 403 });
+  });
+});
+
+describe("DELETE /rooms/:id", () => {
+  const ROOM = "room_abcdefghijkl1234";
+  const admin = { "x-admin-key": ADMIN };
+
+  it("deletes an ended room; its link then reads as not found", async () => {
+    const { handler: del } = await import("../src/rooms/delete");
+    const db = installFakeTable();
+    db.seedRoom(ROOM, { status: "ended" });
+    const res = await del(httpEvent({ headers: admin, pathParameters: { roomId: ROOM } }));
+    expect(res).toMatchObject({ statusCode: 200 });
+    expect(db.room(ROOM)).toBeUndefined();
+    expect(body(await status(httpEvent({ pathParameters: { roomId: ROOM } })))).toEqual({
+      status: "not-found",
+      full: false,
+    });
+  });
+
+  it("refuses to delete an open room (end it first) and requires the admin key", async () => {
+    const { handler: del } = await import("../src/rooms/delete");
+    const db = installFakeTable();
+    db.seedRoom(ROOM);
+    expect(await del(httpEvent({ pathParameters: { roomId: ROOM } }))).toMatchObject({
+      statusCode: 401,
+    });
+    expect(
+      await del(httpEvent({ headers: admin, pathParameters: { roomId: ROOM } })),
+    ).toMatchObject({ statusCode: 409 });
+    expect(db.room(ROOM)?.status).toBe("open");
   });
 });

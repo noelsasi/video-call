@@ -2,34 +2,27 @@ import type { APIGatewayProxyEventV2, APIGatewayProxyResultV2 } from "aws-lambda
 import type { RoomStatusResponse } from "@video-call/core";
 import { MAX_PEERS, isValidRoomId } from "@video-call/core";
 import { getRoom, listRoom } from "../lib/db";
-import { corsHeaders } from "../lib/cors";
+import { json } from "../lib/http";
 import { logError } from "../lib/log";
 
 /**
  * GET /rooms/:roomId — public. A guest's browser calls this before connecting
- * so it can show a clear message (open / ended / not found / full).
+ * (and after a failure) so it can show the right screen. Never reveals the label.
  */
 export async function handler(event: APIGatewayProxyEventV2): Promise<APIGatewayProxyResultV2> {
-  const cors = corsHeaders(event.headers?.origin);
-  const json = (body: RoomStatusResponse) => ({
-    statusCode: 200,
-    headers: { "Content-Type": "application/json", "Cache-Control": "no-store", ...cors },
-    body: JSON.stringify(body),
-  });
-
+  const reply = (body: RoomStatusResponse) => json(event, 200, body);
   const roomId = event.pathParameters?.roomId;
-  if (!isValidRoomId(roomId)) return json({ status: "not-found", full: false });
+  if (!isValidRoomId(roomId)) return reply({ status: "not-found", full: false });
 
   try {
     const room = await getRoom(roomId);
-    if (!room || room.status === "ended") {
-      return json({ status: room ? "ended" : "not-found", full: false });
-    }
+    if (!room) return reply({ status: "not-found", full: false });
+    if (room.status === "ended") return reply({ status: "ended", full: false });
     const full = (await listRoom(roomId)).length >= MAX_PEERS;
-    return json({ status: "open", full });
+    return reply({ status: "open", full });
   } catch (err) {
     logError("GET /rooms/:roomId", err, roomId);
-    // Fail open-ish: let the client try to connect; $connect still enforces.
-    return json({ status: "open", full: false });
+    // Let the client try to connect; $connect still enforces.
+    return reply({ status: "open", full: false });
   }
 }
