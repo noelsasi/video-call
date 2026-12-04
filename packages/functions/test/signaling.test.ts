@@ -1,0 +1,184 @@
+import { beforeEach, describe, expect, it, vi } from "vitest";
+import { handler as connect } from "../src/signaling/connect";
+import { handler as join } from "../src/signaling/join";
+import { handler as signal } from "../src/signaling/signal";
+import { handler as disconnect } from "../src/signaling/disconnect";
+import { handler as ping } from "../src/signaling/ping";
+import { handler as fallback } from "../src/signaling/default";
+import { installFakeSockets, installFakeTable, wsEvent } from "./fakes";
+
+const ROOM = "room_abcdefghijkl1234";
+
+let logs: string[];
+beforeEach(() => {
+  logs = [];
+  const capture = (...a: unknown[]) => void logs.push(a.map(String).join(" "));
+  vi.spyOn(console, "log").mockImplementation(capture);
+  vi.spyOn(console, "error").mockImplementation(capture);
+});
+
+describe("$connect", () => {
+  it("accepts a valid room and writes both items", async () => {
+    const db = installFakeTable();
+    installFakeSockets([]);
+    const res = await connect(wsEvent("A", { room: ROOM }));
+    expect(res).toMatchObject({ statusCode: 200 });
+    expect(db.roomMembers(ROOM)).toEqual(["A"]);
+    expect(db.items.get("CONN#A|META")).toMatchObject({ roomId: ROOM });
+    expect(typeof db.items.get("CONN#A|META")?.expiresAt).toBe("number");
+  });
+
+  it.each([undefined, "short", "a".repeat(65), "bad room id with spaces!!"])(
+    "rejects invalid room id %s",
+    async (room) => {
+      const db = installFakeTable();
+      installFakeSockets([]);
+      const res = await connect(wsEvent("A", { room }));
+      expect(res).toMatchObject({ statusCode: 400 });
+      expect(db.items.size).toBe(0);
+    },
+  );
+
+  it("rejects a third person with 403", async () => {
+    const db = installFakeTable();
+    installFakeSockets(["A", "B"]);
+    db.seed(ROOM, "A");
+    db.seed(ROOM, "B");
+    const res = await connect(wsEvent("C", { room: ROOM }));
+    expect(res).toMatchObject({ statusCode: 403 });
+    expect(db.roomMembers(ROOM)).toEqual(["A", "B"]);
+  });
+
+  it("prunes stale (Gone) members before deciding the room is full", async () => {
+    const db = installFakeTable();
+    installFakeSockets(["A"]); // B is gone
+    db.seed(ROOM, "A");
+    db.seed(ROOM, "B");
+    const res = await connect(wsEvent("C", { room: ROOM }));
+    expect(res).toMatchObject({ statusCode: 200 });
+    expect(db.roomMembers(ROOM)).toEqual(["A", "C"]);
+    expect(db.items.has("CONN#B|META")).toBe(false);
+  });
+});
+
+describe("join", () => {
+  it("first peer gets joined:1 and nobody else is notified", async () => {
+    const db = installFakeTable();
+    const ws = installFakeSockets(["A"]);
+    db.seed(ROOM, "A");
+    await join(wsEvent("A", { body: { action: "join" } }));
+    expect(ws.posts).toEqual([{ to: "A", data: { type: "joined", peers: 1 } }]);
+  });
+
+  it("notifies the existing peer and replies joined:2", async () => {
+    const db = installFakeTable();
+    const ws = installFakeSockets(["A", "B"]);
+    db.seed(ROOM, "A");
+    db.seed(ROOM, "B");
+    await join(wsEvent("B", { body: { action: "join" } }));
+    expect(ws.posts).toEqual([
+      { to: "A", data: { type: "peer-joined" } },
+      { to: "B", data: { type: "joined", peers: 2 } },
+    ]);
+  });
+
+  it("resume join does not notify the other peer", async () => {
+    const db = installFakeTable();
+    const ws = installFakeSockets(["A", "B"]);
+    db.seed(ROOM, "A");
+    db.seed(ROOM, "B");
+    await join(wsEvent("B", { body: { action: "join", resume: true } }));
+    expect(ws.posts).toEqual([{ to: "B", data: { type: "joined", peers: 2 } }]);
+  });
+
+  it("cleans up a Gone peer and reports joined:1", async () => {
+    const db = installFakeTable();
+    const ws = installFakeSockets(["B"]);
+    db.seed(ROOM, "A");
+    db.seed(ROOM, "B");
+    await join(wsEvent("B", { body: { action: "join" } }));
+    expect(ws.posts).toEqual([{ to: "B", data: { type: "joined", peers: 1 } }]);
+    expect(db.roomMembers(ROOM)).toEqual(["B"]);
+    expect(db.items.has("CONN#A|META")).toBe(false);
+  });
+});
+
+describe("signal", () => {
+  const payload = { type: "offer", sdp: "v=0 o=- 1 2 IN IP4 203.0.113.7" };
+
+  it("forwards the payload unchanged to the other peer only", async () => {
+    const db = installFakeTable();
+    const ws = installFakeSockets(["A", "B", "X"]);
+    db.seed(ROOM, "A");
+    db.seed(ROOM, "B");
+    db.seed("another_room_123456", "X");
+    await signal(wsEvent("A", { body: { action: "signal", payload } }));
+    expect(ws.posts).toEqual([{ to: "B", data: payload }]);
+  });
+
+  it("never logs the payload", async () => {
+    const db = installFakeTable();
+    installFakeSockets(["A", "B"]);
+    db.seed(ROOM, "A");
+    db.seed(ROOM, "B");
+    await signal(wsEvent("A", { body: { action: "signal", payload } }));
+    expect(logs.join("\n")).not.toContain("203.0.113.7");
+    expect(logs.join("\n")).not.toContain(ROOM);
+  });
+
+  it("rejects malformed payloads with an error to the sender", async () => {
+    const db = installFakeTable();
+    const ws = installFakeSockets(["A", "B"]);
+    db.seed(ROOM, "A");
+    db.seed(ROOM, "B");
+    await signal(wsEvent("A", { body: { action: "signal", payload: { type: "evil" } } }));
+    expect(ws.posts).toEqual([{ to: "A", data: expect.objectContaining({ type: "error" }) }]);
+  });
+
+  it("deletes the target's items when it is Gone", async () => {
+    const db = installFakeTable();
+    installFakeSockets(["A"]);
+    db.seed(ROOM, "A");
+    db.seed(ROOM, "B");
+    const res = await signal(wsEvent("A", { body: { action: "signal", payload } }));
+    expect(res).toMatchObject({ statusCode: 200 });
+    expect(db.roomMembers(ROOM)).toEqual(["A"]);
+    expect(db.items.has("CONN#B|META")).toBe(false);
+  });
+});
+
+describe("$disconnect", () => {
+  it("removes both items and notifies the peer", async () => {
+    const db = installFakeTable();
+    const ws = installFakeSockets(["B"]);
+    db.seed(ROOM, "A");
+    db.seed(ROOM, "B");
+    await disconnect(wsEvent("A"));
+    expect(db.roomMembers(ROOM)).toEqual(["B"]);
+    expect(db.items.has("CONN#A|META")).toBe(false);
+    expect(ws.posts).toEqual([{ to: "B", data: { type: "peer-left" } }]);
+  });
+
+  it("is a no-op for an unknown connection", async () => {
+    installFakeTable();
+    const ws = installFakeSockets([]);
+    expect(await disconnect(wsEvent("ghost"))).toMatchObject({ statusCode: 200 });
+    expect(ws.posts).toEqual([]);
+  });
+});
+
+describe("ping and $default", () => {
+  it("ping replies pong", async () => {
+    const ws = installFakeSockets(["A"]);
+    await ping(wsEvent("A", { body: { action: "ping" } }));
+    expect(ws.posts).toEqual([{ to: "A", data: { type: "pong" } }]);
+  });
+
+  it("$default replies with an error and nothing else", async () => {
+    const db = installFakeTable();
+    const ws = installFakeSockets(["A"]);
+    await fallback(wsEvent("A", { body: { action: "nope" } }));
+    expect(ws.posts).toEqual([{ to: "A", data: expect.objectContaining({ type: "error" }) }]);
+    expect(db.items.size).toBe(0);
+  });
+});

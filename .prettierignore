@@ -1,0 +1,4 @@
+.sst
+dist
+pnpm-lock.yaml
+sst-env.d.ts
