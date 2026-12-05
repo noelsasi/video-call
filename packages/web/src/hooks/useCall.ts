@@ -61,6 +61,9 @@ export function useCall(roomId: string) {
   // server could not confirm the link expired.
   const [hangingUp, setHangingUp] = useState(false);
   const [endConfirmed, setEndConfirmed] = useState(true);
+  // A short message shown over the call (e.g. "Only one camera available").
+  const [notice, setNotice] = useState<string | null>(null);
+  const noticeTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
 
   const media = useMedia();
   const timer = useCallTimer();
@@ -337,6 +340,28 @@ export function useCall(roomId: string) {
     if (!isHost && !myPosition.current) void requestLocationRef.current();
   }, [isHost, media, roomId, signaling]);
 
+  const flash = useCallback((message: string) => {
+    setNotice(message);
+    clearTimeout(noticeTimer.current);
+    noticeTimer.current = setTimeout(() => setNotice(null), 2500);
+  }, []);
+
+  /** Switch between front and back camera, live in the call. */
+  const flipCamera = useCallback(async () => {
+    if (!media.canFlip) {
+      flash("Only one camera available");
+      return;
+    }
+    const track = await media.flipCamera();
+    if (!track) {
+      flash("Couldn't switch camera");
+      return;
+    }
+    await peer
+      .replaceVideoTrack(track)
+      .catch((err: Error) => console.warn("Could not switch camera:", err.name));
+  }, [flash, media, peer]);
+
   /** Guest action: share location after having blocked or dismissed the prompt. */
   const shareLocation = useCallback(() => void requestLocationRef.current(), []);
 
@@ -350,6 +375,10 @@ export function useCall(roomId: string) {
     camOn: media.camOn,
     toggleMic: media.toggleMic,
     toggleCam: media.toggleCam,
+    canFlip: media.canFlip,
+    facing: media.facing,
+    flipCamera,
+    notice,
     relay,
     mediaError,
     role,

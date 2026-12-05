@@ -267,17 +267,18 @@ function CallRoom({ roomId, canStart }: { roomId: string; canStart: boolean }) {
     <main className="fixed inset-0 overflow-hidden bg-zinc-950">
       {announcer}
 
-      {/* Stage: the other person */}
-      <div className="absolute inset-0 overflow-hidden bg-zinc-900 sm:inset-3 sm:rounded-3xl sm:ring-1 sm:ring-white/10">
+      {/* Stage: the other person. Edge to edge on phones and tablets (portrait and
+          landscape); only large screens get the framed, rounded stage. */}
+      <div className="absolute inset-0 overflow-hidden bg-black lg:inset-3 lg:rounded-3xl lg:ring-1 lg:ring-white/10">
         <VideoView stream={call.remoteStream} label="Other person's video" />
         {!connected && <StagePlaceholder status={status} isHost={isHost} shareUrl={shareUrl} />}
-        {/* Edge shading keeps overlays readable on bright video. */}
-        <div className="pointer-events-none absolute inset-x-0 top-0 h-32 bg-gradient-to-b from-black/60 to-transparent" />
-        <div className="pointer-events-none absolute inset-x-0 bottom-0 h-40 bg-gradient-to-t from-black/70 to-transparent" />
+        {/* Light edge shading keeps overlays readable without looking like bars. */}
+        <div className="pointer-events-none absolute inset-x-0 top-0 h-24 bg-gradient-to-b from-black/35 to-transparent" />
+        <div className="pointer-events-none absolute inset-x-0 bottom-0 h-28 bg-gradient-to-t from-black/40 to-transparent" />
       </div>
 
       {/* Top bar */}
-      <header className="absolute inset-x-0 top-0 flex items-center justify-between gap-3 px-4 pt-[calc(1rem+var(--safe-top))] sm:px-7 sm:pt-7">
+      <header className="absolute inset-x-0 top-0 flex items-center justify-between gap-3 px-[max(1rem,var(--safe-left))] pt-[calc(0.75rem+var(--safe-top))] lg:px-7 lg:pt-7">
         <div className="flex min-w-0 items-center gap-3">
           <Brand className="hidden md:flex" />
           <StatusBadge status={status} label={call.status} />
@@ -305,7 +306,15 @@ function CallRoom({ roomId, canStart }: { roomId: string; canStart: boolean }) {
       </header>
 
       {/* Notices under the header */}
-      <div className="absolute inset-x-0 top-[calc(4.25rem+var(--safe-top))] flex flex-col items-center gap-2 px-4 sm:top-24">
+      <div className="absolute inset-x-0 top-[calc(4rem+var(--safe-top))] flex flex-col items-center gap-2 px-4 lg:top-24">
+        {call.notice && (
+          <span
+            role="status"
+            className="rounded-full border border-white/10 bg-zinc-900/80 px-3.5 py-1.5 text-sm font-medium text-white backdrop-blur-xl animate-in fade-in-0 zoom-in-95"
+          >
+            {call.notice}
+          </span>
+        )}
         {!call.relay && (
           <Badge variant="warning" className="backdrop-blur-xl">
             <AlertTriangle /> Relay unavailable. The call may not connect on some networks.
@@ -314,9 +323,14 @@ function CallRoom({ roomId, canStart }: { roomId: string; canStart: boolean }) {
       </div>
 
       {/* Self view */}
-      <div className="absolute right-4 bottom-[calc(6.5rem+var(--safe-bottom))] w-28 overflow-hidden rounded-2xl bg-zinc-800 shadow-2xl ring-1 ring-white/15 sm:right-7 sm:bottom-7 sm:w-60 lg:w-72">
-        <div className="aspect-[3/4] sm:aspect-video">
-          <VideoView stream={call.localStream} muted mirrored label="Your video preview" />
+      <div className="absolute right-[max(0.75rem,var(--safe-right))] bottom-[calc(6rem+var(--safe-bottom))] w-26 overflow-hidden rounded-2xl bg-zinc-800 shadow-2xl ring-1 ring-white/15 landscape:w-40 lg:right-7 lg:bottom-7 lg:w-72 lg:landscape:w-72">
+        <div className="aspect-[3/4] landscape:aspect-video">
+          <VideoView
+            stream={call.localStream}
+            muted
+            mirrored={call.facing === "user"}
+            label="Your video preview"
+          />
           {!call.camOn && (
             <div className="absolute inset-0 grid place-items-center bg-zinc-800">
               <span className="grid size-12 place-items-center rounded-full bg-white/10">
@@ -332,7 +346,7 @@ function CallRoom({ roomId, canStart }: { roomId: string; canStart: boolean }) {
       </div>
 
       {/* Control dock */}
-      <div className="absolute inset-x-0 bottom-0 flex justify-center px-4 pb-[calc(1.25rem+var(--safe-bottom))] sm:pb-7">
+      <div className="absolute inset-x-0 bottom-0 flex justify-center px-4 pb-[calc(1rem+var(--safe-bottom))] lg:pb-7">
         <Controls
           micOn={call.micOn}
           camOn={call.camOn}
@@ -340,6 +354,7 @@ function CallRoom({ roomId, canStart }: { roomId: string; canStart: boolean }) {
           onToggleCam={call.toggleCam}
           onHangUp={call.hangUp}
           hangUpLabel={isHost ? (call.hangingUp ? "Ending…" : "End call") : "Leave"}
+          onFlipCamera={() => void call.flipCamera()}
         />
       </div>
     </main>

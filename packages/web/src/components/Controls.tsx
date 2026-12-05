@@ -1,5 +1,5 @@
 import type { ReactNode } from "react";
-import { Mic, MicOff, PhoneOff, Video, VideoOff } from "lucide-react";
+import { Mic, MicOff, PhoneOff, SwitchCamera, Video, VideoOff } from "lucide-react";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { cn } from "@/lib/utils";
 
@@ -10,17 +10,22 @@ interface Props {
   onToggleCam(): void;
   onHangUp(): void;
   hangUpLabel: string;
+  /** Switch front/back camera (shown to host and guest on every device). */
+  onFlipCamera: () => void;
 }
 
 function RoundButton({
   label,
   hint,
+  toggle = true,
   off,
   onClick,
   children,
 }: {
   label: string;
-  hint: string;
+  hint?: string;
+  /** On/off buttons announce their pressed state; plain actions don't. */
+  toggle?: boolean;
   off: boolean;
   onClick(): void;
   children: ReactNode;
@@ -31,7 +36,7 @@ function RoundButton({
         <button
           onClick={onClick}
           aria-label={label}
-          aria-pressed={off}
+          aria-pressed={toggle ? off : undefined}
           className={cn(
             "grid size-12 cursor-pointer place-items-center rounded-full transition-all duration-150 outline-none focus-visible:ring-[3px] focus-visible:ring-ring/60 active:scale-95 sm:size-[52px] [&_svg]:size-5",
             off
@@ -43,14 +48,25 @@ function RoundButton({
         </button>
       </TooltipTrigger>
       <TooltipContent>
-        {label} <kbd className="ml-1.5 rounded bg-white/10 px-1 font-sans text-[10px]">{hint}</kbd>
+        {label}
+        {hint && (
+          <kbd className="ml-1.5 rounded bg-white/10 px-1 font-sans text-[10px]">{hint}</kbd>
+        )}
       </TooltipContent>
     </Tooltip>
   );
 }
 
 /** Floating control dock: mic, camera, and the red leave/end button. */
-export function Controls({ micOn, camOn, onToggleMic, onToggleCam, onHangUp, hangUpLabel }: Props) {
+export function Controls({
+  micOn,
+  camOn,
+  onToggleMic,
+  onToggleCam,
+  onHangUp,
+  hangUpLabel,
+  onFlipCamera,
+}: Props) {
   return (
     <nav
       aria-label="Call controls"
@@ -71,6 +87,9 @@ export function Controls({ micOn, camOn, onToggleMic, onToggleCam, onHangUp, han
         onClick={onToggleCam}
       >
         {camOn ? <Video /> : <VideoOff />}
+      </RoundButton>
+      <RoundButton label="Flip camera" toggle={false} off={false} onClick={onFlipCamera}>
+        <SwitchCamera />
       </RoundButton>
       <div className="mx-0.5 h-7 w-px bg-white/10" aria-hidden />
       <button

@@ -161,7 +161,26 @@ export function usePeerConnection(handlers: PeerHandlers) {
     [],
   );
 
+  /** Swap the outgoing camera track (e.g. after a front/back flip). No renegotiation. */
+  const replaceVideoTrack = useCallback(async (track: MediaStreamTrack) => {
+    const pc = session.current?.pc;
+    if (!pc) return; // no call yet: the next connection picks up the new track itself
+    const sender =
+      pc.getSenders().find((x) => x.track?.kind === "video") ??
+      pc.getTransceivers().find((t) => t.receiver.track.kind === "video")?.sender;
+    await sender?.replaceTrack(track);
+  }, []);
+
   useEffect(() => close, [close]);
 
-  return { create, close, sendOffer, handleSignal, restartIceOnce, sendData, info };
+  return {
+    create,
+    close,
+    sendOffer,
+    handleSignal,
+    restartIceOnce,
+    sendData,
+    replaceVideoTrack,
+    info,
+  };
 }
